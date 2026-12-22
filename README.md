@@ -88,6 +88,17 @@ El `page.tsx` es un Server Component que corre una sola vez al cargar la página
 |---|---|
 | `fh_enviometa` | NULL = pendiente, NOT NULL = enviado por WhatsApp |
 
+**`cliente_relacion`** — tipo de cliente (no es de NPS; solo lectura, se recarga cada noche):
+
+| Columna | Tipo | Descripción |
+|---|---|---|
+| `c_cliente` | INT **PK** | Código de cliente — se cruza con `nps_respuestas.cliente_id` |
+| `x_tiporelacion` | VARCHAR(100) | `SOCIO` / `PROVEEDOR` / `TERCERO` / `OTROS` |
+| `fh_actualizacion` | DATETIME | Última recarga |
+| `n_Estado` | INT | No se usa |
+
+Una fila por cliente, así que el `LEFT JOIN` no duplica respuestas. Las respuestas sin fila (p. ej. token demo, `cliente_id = 0`) se muestran como "Sin tipo".
+
 ### MySQL — datos del negocio
 
 **`ticket_super`** — tickets de compra:
@@ -165,27 +176,29 @@ nps-form/
 │   │       ├── login/route.ts          # POST — valida credenciales, emite cookie sesión
 │   │       └── logout/route.ts         # POST — borra cookie sesión, registra logout
 │   └── dashboard/
-│       ├── page.tsx                    # Server Component — fetch de datos, protegido por sesión
-│       ├── DashboardClient.tsx         # Client Component — toda la UI y el filtrado
-│       ├── LogoutButton.tsx            # Client Component — botón de cierre de sesión
+│       ├── page.tsx                    # Server Component — lee SQL Server (+ cliente_relacion) y MySQL en cada request, protegido por sesión
+│       ├── DashboardClient.tsx         # Client Component — toda la UI, filtros y gráficos
+│       ├── MultiSelect.tsx             # Selector múltiple con buscador (sucursal, tipo de cliente)
+│       ├── AutoRefresh.tsx             # Refresco cada 60 s (pausado con la pestaña oculta) + botón Actualizar
+│       ├── LogoutButton.tsx            # Botón de cierre de sesión
+│       ├── loading.tsx                 # Pantalla de carga (Skeleton)
 │       ├── login/page.tsx              # Formulario de login del dashboard
-│       └── AutoRefresh.tsx             # (legacy) Client Component de auto-refresh
+│       └── admin/                      # Gestión de usuarios (solo admin)
 ├── lib/
-│   ├── auth.ts                         # Sesiones HMAC-SHA256, allowlist de emails
+│   ├── auth.ts                         # Sesiones HMAC-SHA256
+│   ├── usuarios.ts                     # Cuentas de usuario y RBAC por sucursal (PostgreSQL)
 │   ├── mssql.ts                        # Pool de conexión SQL Server (singleton)
 │   ├── mysql.ts                        # Pool de conexión MySQL (mysql2/promise)
 │   └── utils.ts                        # cn() de shadcn (clsx + tailwind-merge)
-├── components/ui/
-│   ├── card.tsx                        # shadcn Card
-│   ├── table.tsx                       # shadcn Table
-│   ├── select.tsx                      # shadcn Select
-│   ├── tabs.tsx                        # shadcn Tabs
-│   └── badge.tsx                       # shadcn Badge
+├── components/ui/                      # shadcn/ui (CLI 2.3.0 — Tailwind 3 / React 18):
+│                                       # badge, button, card, chart (recharts), command, dialog, input,
+│                                       # popover, progress (+indicatorClassName), select, separator,
+│                                       # skeleton, table, tabs, tooltip
 ├── middleware.ts                       # Edge middleware — protege /dashboard/*
 ├── tailwind.config.ts                  # Tokens de color shadcn + fuente Inter
 ├── .env.example                        # Variables de entorno requeridas
 ├── CLAUDE.md                           # Instrucciones para Claude Code
-└── .github/workflows/deploy.yml        # CI/CD → Vercel
+└── .github/workflows/deploy.yml        # (roto, sin efecto — ver Deploy)
 ```
 
 ---
@@ -243,22 +256,18 @@ npm run build
 
 ## 7. Deploy
 
-El deploy es completamente automático:
+El deploy lo hace la **integración Git de Vercel** (proyecto `nps-clubuaa`):
 
 ```
 git push origin main
-    └── GitHub Actions (.github/workflows/deploy.yml)
-            └── npx vercel --prod
-                    → Vercel (proyecto nps-clubuaa)
-                            → https://encuesta.clubuaa.ar
+    └── Vercel (integración Git)
+            → https://encuesta.clubuaa.ar
 ```
 
-**Secretos en GitHub Actions del repo `supermercadouaa/nps-clubuaa`:**
-- `VERCEL_TOKEN`
-- `VERCEL_ORG_ID`
-- `VERCEL_PROJECT_ID` (`prj_SmBxWnL8tSMk7DnBTocZl7xyWVb2`)
-
-No hacer push directo a Vercel. El deploy siempre pasa por GitHub Actions.
+- El estado de cada deploy aparece en GitHub como check **"Vercel"** del commit
+  (`gh api repos/supermercadouaa/nps-clubuaa/commits/<sha>/status`). No hace falta token de Vercel para verlo.
+- `.github/workflows/deploy.yml` falla en cada push desde agosto 2026 y **no** es el que deploya: ignorar su check "deploy" en rojo.
+- Logs de runtime: el plan Hobby guarda solo la última hora.
 
 ---
 
@@ -270,30 +279,49 @@ Acceso restringido a emails autorizados (ver [Seguridad](#9-seguridad)).
 
 | Tarjeta | Qué mide |
 |---|---|
-| **Total** | Cantidad total de respuestas en el filtro activo |
-| **Promotores** | Score 4–5 (clasificacion = `promotor`) |
+| **Respuestas** | Cantidad de respuestas con los filtros activos |
+| **Promotores** | Score 4–5 (clasificacion = `promotor`), con barra del % sobre el total |
 | **Pasivos** | Score 3 (clasificacion = `pasivo`) |
 | **Detractores** | Score 1–2 (clasificacion = `detractor`) |
-| **Tasa de respuesta** | Respuestas reales / mensajes enviados (nps_enviar con fh_enviometa IS NOT NULL) |
+| **Tasa de respuesta** | Global, no cambia con filtros: respuestas reales / mensajes enviados (`nps_enviar` con `fh_enviometa IS NOT NULL`) |
 
 ### Filtros (client-side, instantáneos)
 
-- **Sucursal:** dropdown con todas las sucursales que tienen datos. "Todas" muestra el consolidado.
-- **Fecha:** selector de días con formato `02/07/2026 - Jueves`. Al cambiar la sucursal el filtro de fecha se resetea.
+- **Sucursal:** selección múltiple con buscador; muestra las sucursales con datos y cuántas respuestas tiene cada una.
+- **Tipo de cliente:** selección múltiple (`SOCIO`, `PROVEEDOR`, `TERCERO`, `OTROS`, "Sin tipo"), de `cliente_relacion.x_tiporelacion`.
+- **Fechas:** desde / hasta.
+- **Limpiar** resetea todo; **Exportar .xlsx** baja las respuestas filtradas (incluye columna "Tipo de cliente").
+
+Qué respeta cada filtro:
+
+| Vista | Sucursal | Tipo de cliente | Fechas |
+|---|---|---|---|
+| KPIs, NPS, promedios, aspectos, últimas respuestas, comentarios | ✓ | ✓ | ✓ |
+| Card "NPS por tipo de cliente" | ✓ | muestra todos, resalta los elegidos | ✓ |
+| Pestaña "Por sucursal" | muestra todas, resalta las elegidas | ✓ | ✓ |
+| Gráfico semanal / pestaña Histórico | ✓ | ✓ | ✗ (todo el historial) |
 
 ### Tabs
 
 **Resumen:**
-- Score NPS global y promedio de las 4 dimensiones (Experiencia, Productos, Precios, Atención)
-- Distribución de clasificaciones con barras de progreso
-- Aspectos a mejorar con conteo y porcentaje sobre el total de respuestas
+- Medidor de NPS con mezcla promotores / pasivos / detractores
+- NPS por tipo de cliente (clic para filtrar)
+- Promedio de las 4 dimensiones (Experiencia, Productos, Precios, Atención)
+- Evolución semanal: NPS (línea) y respuestas (barras), últimas 16 semanas
+- Aspectos a mejorar con conteo y porcentaje
+- Últimas 10 respuestas
 
-**Por Sucursal:**
-- Tabla con: sucursal, respuestas, NPS, score promedio, Experiencia, Productos, Precios, Atención
+**Por sucursal:**
+- Tabla con: sucursal, respuestas, NPS, mix, score promedio, Experiencia, Productos, Precios, Atención, tendencia. Clic en una fila = filtrar por esa sucursal.
 
 **Comentarios:**
-- Todos los comentarios no vacíos con: cliente, sucursal, fecha de compra, fecha de respuesta, score
-- Buscador por palabra clave (filtra por comentario, nombre del cliente o nombre de sucursal; resalta coincidencias en amarillo)
+- Comentarios no vacíos con ticket, sucursal, tipo de cliente, fecha de compra, fecha de respuesta y score, de a 50 ("Ver más")
+- Buscador por comentario, sucursal o ticket; resalta coincidencias
+
+**Histórico:**
+- Gráfico semanal de todo el historial y tabla por semana (lunes a domingo)
+
+> No volver a cachear los datos del dashboard con `unstable_cache`: en Vercel la cache dejó de renovarse y el dashboard quedó congelado (nov 2026). La consulta completa tarda ~140 ms; se lee en cada request.
 
 ### Enriquecimiento cross-base
 
@@ -301,13 +329,14 @@ El dashboard cruza datos de tres orígenes:
 
 ```
 SQL Server: nps_respuestas (score, fechas, dimensiones)
+    ↓ cliente_id → cliente_relacion (tipo de cliente)  [LEFT JOIN en la misma consulta]
     ↓ ticket_id
 MySQL: ticket_super (fecha/hora de compra, código de sucursal)
     ↓ n_codcliente → cliente_clubuaa (nombre del cliente)
     ↓ c_sucursal → ref_sucursal (nombre de la sucursal)
 ```
 
-El join se hace en JavaScript (no en SQL) para evitar problemas de tipos entre bases.
+El cruce con MySQL se hace en JavaScript (no en SQL) porque son bases distintas; el de `cliente_relacion` es SQL porque está en la misma base que las respuestas.
 
 ---
 

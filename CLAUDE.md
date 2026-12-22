@@ -10,8 +10,11 @@ npm run build    # build de producción (verifica tipos TypeScript)
 npm start        # servidor de producción local
 ```
 
-**Deploy:** push a `main` → GitHub Action (`.github/workflows/deploy.yml`) → `vercel --prod`.  
-Secrets en GitHub Actions del repo `supermercadouaa/nps-clubuaa`: `VERCEL_TOKEN`, `VERCEL_ORG_ID`, `VERCEL_PROJECT_ID`.
+**Deploy:** push a `main` → integración Git de Vercel (proyecto `nps-clubuaa`) → encuesta.clubuaa.ar.
+El GitHub Action `.github/workflows/deploy.yml` falla siempre y no deploya; el estado real es el check "Vercel" del commit.
+
+**shadcn/ui:** agregar componentes con `npx shadcn@2.3.0 add <comp>` (Tailwind 3 / React 18; la CLI nueva apunta a Tailwind 4).
+**Dashboard:** no cachear los datos con `unstable_cache` (en nov 2026 dejó el dashboard congelado). El tipo de cliente sale de `cliente_relacion` (SQL Server, LEFT JOIN por `cliente_id`).
 
 ## Arquitectura
 
