@@ -22,12 +22,15 @@ async function fetchData(): Promise<{ rows: Row[]; enviados: number; sucursalesA
   // Parallel: SQL Server rows, enviados count, and MySQL ref_sucursal
   const [npsResult, enviadosResult, [sucursalRows]] = await Promise.all([
     pool.request().query(`
-      SELECT score, clasificacion, comentario, canal,
-             cliente_id, ticket_id, respondido_at,
-             score_experiencia, score_productos, score_precios, score_atencion,
-             aspectos_mejorar
-      FROM nps_respuestas
-      ORDER BY respondido_at DESC
+      SELECT r.score, r.clasificacion, r.comentario, r.canal,
+             r.cliente_id, r.ticket_id, r.respondido_at,
+             r.score_experiencia, r.score_productos, r.score_precios, r.score_atencion,
+             r.aspectos_mejorar,
+             cr.x_tiporelacion AS tipo_cliente
+      FROM nps_respuestas r
+      -- cliente_relacion: 1 fila por cliente (PK c_cliente), se recarga cada noche
+      LEFT JOIN cliente_relacion cr ON cr.c_cliente = r.cliente_id
+      ORDER BY r.respondido_at DESC
     `),
     pool.request().query(`
       SELECT COUNT(*) AS enviados FROM nps_enviar WHERE fh_enviometa IS NOT NULL
@@ -136,6 +139,7 @@ async function fetchData(): Promise<{ rows: Row[]; enviados: number; sucursalesA
         score_precios:     row.score_precios     != null ? Number(row.score_precios)     : null,
         score_atencion:    row.score_atencion    != null ? Number(row.score_atencion)    : null,
         aspectos_mejorar:  row.aspectos_mejorar  ?? null,
+        tipo_cliente:      row.tipo_cliente ? String(row.tipo_cliente).trim() : null,
         fecha_compra:      m?.fecha_compra      ?? null,
         hora_compra:       m?.hora_compra       ?? null,
         c_sucursal:        m?.c_sucursal        ?? null,

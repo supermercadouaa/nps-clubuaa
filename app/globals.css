@@ -24,6 +24,14 @@
     --input: 240 6% 90%;
     --ring: 262 72% 37%;
     --radius: 0.75rem;
+    /* Gráficos (shadcn/ui chart) */
+    --chart-1: 262 72% 37%;
+    --chart-2: 142 71% 45%;
+    --chart-3: 38 92% 50%;
+    --chart-4: 0 84% 60%;
+    --chart-5: 199 89% 48%;
+    /* Fondo del dashboard */
+    --surface: 260 20% 97.5%;
   }
 }
 
